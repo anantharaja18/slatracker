@@ -105,7 +105,7 @@ def sla_by_severity(df, start, end):
 
 
 OPEN_FIELDS = ["summary", "status", "created", config.SEVERITY_FIELD, breach_logic.JIRA_SLA_FIELD,
-               breach_logic.ESCALATION_PATH_FIELD]
+               breach_logic.ESCALATION_PATH_FIELD, "issuelinks", "description"]
 
 
 def load_open_breached():
@@ -126,7 +126,8 @@ def load_open_breached():
                 path = f.get(breach_logic.ESCALATION_PATH_FIELD)
                 path = path.get("value") if isinstance(path, dict) else path
                 breached = (result["status"] == breach_logic.STATUS_BREACHED and not breach_logic.is_excluded_open_breached(
-                    (f.get("status") or {}).get("name"), path))
+                    (f.get("status") or {}).get("name"), path, breach_logic.linked_keys(f),
+                    breach_logic.ticket_text(f)))
                 rows.append({"key": issue["key"], "category": team, "created": (f.get("created") or "")[:10],
                              "severity": result["severity"] or "N/A", "breached": breached,
                              "status": (f.get("status") or {}).get("name", ""),

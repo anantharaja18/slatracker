@@ -3,6 +3,7 @@ Determines breach status (OK / About to Breach / Breached) for a Jira issue
 based on that category's configured breach field and thresholds.
 """
 
+import re
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -74,16 +75,55 @@ JIRA_SLA_FIELD = "customfield_10031"  # Jira's "Time to resolution" SLA (Jira Se
 ESCALATION_PATH_FIELD = "customfield_10883"
 SLA_EXCLUDED_ESCALATION_PATHS = {"network", "a2p"}  # exact path names
 SLA_EXCLUDED_ESCALATION_TEXT = ("salesforce l3",)  # any path containing this text
+SLA_EXCLUDED_ARIA_PATH = "aria"  # excluded only when a linked ticket is an ARI-n ticket
+SLA_EXCLUDED_LINK_PREFIX = "ari-"
 
 
-def is_excluded_open_breached(status, escalation_path):
-    """Open tickets whose escalation path contains "Salesforce L3" (any status), and Escalated tickets
-    on the Network or A2P path, are left out of the open-breached count and SLA % of the SLA by severity
-    views, the Excel files and the Teams report."""
-    path = str(escalation_path or "").strip().lower()
-    if any(text in path for text in SLA_EXCLUDED_ESCALATION_TEXT):
+def linked_keys(fields):
+    """Keys of every issue linked to a Jira issue (either direction)."""
+    keys = []
+    for link in fields.get("issuelinks") or []:
+        other = link.get("outwardIssue") or link.get("inwardIssue")
+        if other and other.get("key"):
+            keys.append(other["key"])
+    return keys
+
+
+WEARABLE_PATTERN = re.compile(r"\b(wearables?|watch(es|ed|ing)?)\b", re.IGNORECASE)
+
+
+def _adf_text(node):
+    """Plain text of a Jira rich-text (ADF) value, or of a plain string."""
+    if node is None:
+        return ""
+    if isinstance(node, str):
+        return node
+    if isinstance(node, list):
+        return " ".join(_adf_text(n) for n in node)
+    if isinstance(node, dict):
+        children = " ".join(_adf_text(c) for c in node.get("content") or [])
+        return " ".join(p for p in (node.get("text", ""), children) if p)
+    return str(node)
+
+
+def ticket_text(fields):
+    """Summary and description of a Jira issue as plain text."""
+    return f"{fields.get('summary') or ''} {_adf_text(fields.get('description'))}"
+
+
+def is_excluded_open_breached(status, escalation_path, linked=(), text=""):
+    """Tickets (open or resolved, live or historical) are left out of the SLA counts, SLA % and
+    Excel / Teams reports, whatever their status, when: the escalation path is Network or A2P, or
+    contains "Salesforce L3"; or it is "Aria" with a linked ARI- ticket (`linked` = linked keys);
+    or the summary / description mentions a wearable or watch (`text`, see ticket_text)."""
+    if WEARABLE_PATTERN.search(text or ""):
         return True
-    return str(status or "").strip().lower() == "escalated" and path in SLA_EXCLUDED_ESCALATION_PATHS
+    path = str(escalation_path or "").strip().lower()
+    if any(needle in path for needle in SLA_EXCLUDED_ESCALATION_TEXT):
+        return True
+    if path == SLA_EXCLUDED_ARIA_PATH and any(str(k).lower().startswith(SLA_EXCLUDED_LINK_PREFIX) for k in linked):
+        return True
+    return path in SLA_EXCLUDED_ESCALATION_PATHS
 
 
 def _sla_cycle(issue):

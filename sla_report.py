@@ -38,9 +38,9 @@ TEAMS_NAME, TEAMS_EOD_NAME = "Teams report", "Teams report (end of day)"
 BUCKET_BREACHED_TODAY = "Breached Today"  # same meaning as in dashboard.py
 
 RESOLVED_FIELDS = ["summary", "status", "assignee", "created", "resolutiondate", config.SEVERITY_FIELD,
-                   breach_logic.JIRA_SLA_FIELD]
+                   breach_logic.JIRA_SLA_FIELD, breach_logic.ESCALATION_PATH_FIELD, "issuelinks", "description"]
 OPEN_FIELDS = ["summary", "status", "assignee", "created", config.SEVERITY_FIELD, breach_logic.JIRA_SLA_FIELD,
-               breach_logic.ESCALATION_PATH_FIELD]
+               breach_logic.ESCALATION_PATH_FIELD, "issuelinks", "description"]
 
 
 def fetch_resolved_today():
@@ -51,6 +51,10 @@ def fetch_resolved_today():
         rows = []
         for issue in jira_client.search_issues(cat_config["resolved_jql"], fields=RESOLVED_FIELDS):
             result = breach_logic.evaluate_resolution(issue, cat_config)
+            if breach_logic.is_excluded_open_breached(
+                    (issue["fields"].get("status") or {}).get("name"), escalation_text(issue["fields"]),
+                    breach_logic.linked_keys(issue["fields"]), breach_logic.ticket_text(issue["fields"])):
+                continue  # Network / A2P / Salesforce L3 / Aria with ARI- link: not counted
             created = breach_logic._parse_datetime(issue["fields"].get("created"))
             rows.append({
                 "Team": team,
@@ -87,8 +91,9 @@ def fetch_open_breached_today(day=None):
                 path = issue["fields"].get(breach_logic.ESCALATION_PATH_FIELD)
                 path = path.get("value") if isinstance(path, dict) else path
                 if breach_logic.is_excluded_open_breached(
-                        (issue["fields"].get("status") or {}).get("name"), path):
-                    continue  # Escalated on Network / A2P: not counted
+                        (issue["fields"].get("status") or {}).get("name"), path,
+                        breach_logic.linked_keys(issue["fields"]), breach_logic.ticket_text(issue["fields"])):
+                    continue  # Network / A2P / Salesforce L3 / Aria with ARI- link: not counted
                 if hours * 60 < 0 and due.date() == target:
                     f = issue["fields"]
                     rows.append({"Team": team, "Key": issue["key"], "Severity": result["severity"] or "N/A",
@@ -314,7 +319,7 @@ def next_slot(now, interval=1):
 
 
 EOD_FIELDS = ["summary", "status", "assignee", "created", "resolutiondate", config.SEVERITY_FIELD,
-              breach_logic.JIRA_SLA_FIELD, breach_logic.ESCALATION_PATH_FIELD]
+              breach_logic.JIRA_SLA_FIELD, breach_logic.ESCALATION_PATH_FIELD, "issuelinks", "description"]
 
 
 def escalation_text(fields):
@@ -341,6 +346,9 @@ def fetch_resolved_on_day(day):
         jql = f'{cat_config["resolved_scope_jql"]} AND resolutiondate >= "{start}" AND resolutiondate < "{end}"'
         for issue in jira_client.search_issues(jql, fields=EOD_FIELDS):
             f = issue["fields"]
+            if breach_logic.is_excluded_open_breached((f.get("status") or {}).get("name"), escalation_text(f),
+                                                      breach_logic.linked_keys(f), breach_logic.ticket_text(f)):
+                continue  # Network / A2P / Salesforce L3 / Aria with ARI- link: not counted
             result = breach_logic.evaluate_resolution(issue, cat_config)
             created = breach_logic._parse_datetime(f.get("created"))
             resolved = breach_logic._parse_datetime(f.get("resolutiondate"))

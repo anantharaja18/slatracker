@@ -208,15 +208,26 @@ def _weekly_windows(start, end):
 # scopes, with SLA judged exactly like the dashboard's resolved cards.
 # ---------------------------------------------------------------------------
 RESOLVED_FIELDS = ["summary", "status", "assignee", "priority", "created", "resolutiondate", config.SEVERITY_FIELD,
-                   breach_logic.JIRA_SLA_FIELD]
+                   breach_logic.JIRA_SLA_FIELD, breach_logic.ESCALATION_PATH_FIELD, "issuelinks", "description"]
+# The exclusion rule is part of the scope, so changing it reloads the resolved history.
 RESOLVED_SCOPE = json.dumps({
     "categories": {c: cfg["resolved_scope_jql"] for c, cfg in config.CATEGORIES.items()},
     "sla": config.SLA_MINUTES, "fields": RESOLVED_FIELDS, "history_days": config.TREND_HISTORY_DAYS,
+    "excluded_paths": sorted(breach_logic.SLA_EXCLUDED_ESCALATION_PATHS),
+    "excluded_text": sorted(breach_logic.SLA_EXCLUDED_ESCALATION_TEXT),
+    "excluded_aria": [breach_logic.SLA_EXCLUDED_ARIA_PATH, breach_logic.SLA_EXCLUDED_LINK_PREFIX],
+    "excluded_wearable": breach_logic.WEARABLE_PATTERN.pattern,
 }, sort_keys=True)
 
 
 def resolved_row(issue, category):
+    """One cached resolved ticket, or None if its escalation path is excluded from SLA."""
     f = issue["fields"]
+    path = f.get(breach_logic.ESCALATION_PATH_FIELD)
+    path = path.get("value") if isinstance(path, dict) else path
+    if breach_logic.is_excluded_open_breached((f.get("status") or {}).get("name"), path, _link_keys(f),
+                                              breach_logic.ticket_text(f)):
+        return None
     result = breach_logic.evaluate_resolution(issue, config.CATEGORIES[category])
     resolved = f.get("resolutiondate") or ""
     return (
@@ -243,7 +254,8 @@ def _full_resolved_load(conn, progress=None):
         cat, (a, b) = task
         jql = _resolved_jql(cat, f'resolutiondate >= "{a:%Y-%m-%d}" AND resolutiondate < "{b:%Y-%m-%d}"')
         # rows built here, in the pool: unassigned tickets need a changelog call
-        return [resolved_row(i, cat) for i in jira_client.search_issues(jql, fields=RESOLVED_FIELDS)]
+        rows = [resolved_row(i, cat) for i in jira_client.search_issues(jql, fields=RESOLVED_FIELDS)]
+        return [r for r in rows if r]
 
     conn.execute("DROP TABLE IF EXISTS resolved_new")
     conn.execute("CREATE TABLE resolved_new AS SELECT * FROM resolved WHERE 0")
@@ -268,7 +280,7 @@ def _incremental_resolved_load(conn, clause, changed):
     for cat in config.CATEGORIES:
         issues = jira_client.search_issues(_resolved_jql(cat, clause), fields=RESOLVED_FIELDS)
         conn.executemany("INSERT OR REPLACE INTO resolved VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                         [resolved_row(i, cat) for i in issues])
+                         [r for r in (resolved_row(i, cat) for i in issues) if r])
     conn.commit()
 
 

@@ -503,7 +503,7 @@ def extract_linked_issues(fields):
 @st.cache_data(ttl=AUTO_REFRESH_SECONDS, show_spinner=False)  # a spinner per load pushes the page down -> visible shaking
 def load_category_data(category, cat_config):
     fields = ["summary", "status", "assignee", "priority", "created", "issuelinks", breach_logic.JIRA_SLA_FIELD,
-              ESCALATION_PATH_FIELD, ESCALATION_PATH_OTHER_FIELD]
+              ESCALATION_PATH_FIELD, ESCALATION_PATH_OTHER_FIELD, "description"]
     if cat_config["breach_type"] == "sla_from_created":
         fields.append(cat_config["severity_field"])
     elif cat_config["breach_type"] == "date_field":
@@ -528,6 +528,9 @@ def load_category_data(category, cat_config):
             "Breach Status": result["status"],
             "Escalation Path": escalation_path_value(f),
             "Linked Issues": extract_linked_issues(f),
+            "SLA Excluded": breach_logic.is_excluded_open_breached(
+                (f.get("status") or {}).get("name"), escalation_path_value(f), breach_logic.linked_keys(f),
+                breach_logic.ticket_text(f)),
         })
     return pd.DataFrame(rows)
 
@@ -535,17 +538,21 @@ def load_category_data(category, cat_config):
 @st.cache_data(ttl=AUTO_REFRESH_SECONDS, show_spinner=False)  # a spinner per load pushes the page down -> visible shaking
 def load_resolved_data(category, cat_config):
     fields = ["summary", "status", "assignee", "created", "resolutiondate", cat_config["severity_field"], breach_logic.JIRA_SLA_FIELD,
-              ESCALATION_PATH_FIELD, ESCALATION_PATH_OTHER_FIELD]
+              ESCALATION_PATH_FIELD, ESCALATION_PATH_OTHER_FIELD, "issuelinks", "description"]
     issues = jira_client.search_issues(cat_config["resolved_jql"], fields=fields)
 
     rows = []
     for issue in issues:
         f = issue["fields"]
+        status = (f.get("status") or {}).get("name", "")
+        if breach_logic.is_excluded_open_breached(status, escalation_path_value(f), breach_logic.linked_keys(f),
+                                                  breach_logic.ticket_text(f)):
+            continue  # SLA-excluded (escalation path, ARI- link or wearable / watch): not counted
         result = breach_logic.evaluate_resolution(issue, cat_config)
         rows.append({
             "Key": issue["key"],
             "Summary": f.get("summary", ""),
-            "Status": (f.get("status") or {}).get("name", ""),
+            "Status": status,
             "Severity": result["severity"] or "N/A",
             "Assignee": jira_client.assignee_name(issue),
             "Resolved Status": result["status"],
@@ -602,7 +609,7 @@ def popup_ticket(row):
         "created": created_text(row.get("Created")) if row.get("Created") else "",
         "escalation": row.get("Escalation Path") or "",
         "due": due or "",
-        "escalation": row.get("Escalation Path") or "",
+        "excluded": row.get("SLA Excluded") == True,  # noqa: E712 (numpy bool / NaN safe)
     }
 
 
@@ -676,7 +683,8 @@ def compute_resolved_counts(df):
 
 
 def is_excluded_from_open_breached(ticket):
-    return breach_logic.is_excluded_open_breached(ticket.get("status"), ticket.get("escalation"))
+    """Set on the ticket when it loads (see load_category_data), so the SLA rules run once."""
+    return bool(ticket.get("excluded"))
 
 
 def resolved_sla_frame(resolved_data, resolved_errors, open_buckets):
