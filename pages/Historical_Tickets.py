@@ -23,6 +23,7 @@ from streamlit_autorefresh import st_autorefresh
 import breach_logic
 import config
 import resolved_analysis as ra
+import sla_comments
 import trend_analysis as ta
 import trend_store
 import ui_common as ui
@@ -149,18 +150,26 @@ def open_breached_sheet(start, end, open_rows):
     })
 
 
+def with_breach_reasons(part):
+    """Adds the SLA miss comment (Breached Reason) to each SLA not Met row, as saved right now."""
+    reasons = {key: note["comment"] for key, note in sla_comments.load_all().items() if note["comment"]}
+    return part.assign(**{"Breached Reason": [reasons.get(key, "") if sla == "SLA not Met" else ""
+                                              for key, sla in zip(part["Key"], part["SLA"])]})
+
+
 def inflow_sheets(start, end, resolved, open_rows):
     """Excel sheets for the ticket details, split by when each ticket was created: resolved from today's
     inflow (created the same day), with the open breached tickets added so the sheet matches the Summary,
-    and resolved from past inflow."""
+    and resolved from past inflow. SLA not Met rows carry their breach comment."""
     def sheet(which):
         part = ra.ticket_list(ra.by_inflow(resolved, which), start, end)
-        return part.assign(Link=part["Key"].map(jira_url))
+        return with_breach_reasons(part.assign(Link=part["Key"].map(jira_url)))
 
     # Every resolved ticket created in the period (resolved on any later date too), as the Summary counts them.
     created = ra.ticket_list(resolved, start, end, by="created")
     created = created.assign(Link=created["Key"].map(jira_url))
     today = pd.concat([created, open_breached_sheet(start, end, open_rows)], ignore_index=True)
+    today = with_breach_reasons(today)
     return {"Resolved & Open - Inflow": today,
             "Resolved from Past Inflow": sheet(ra.INFLOW_PAST)}
 
