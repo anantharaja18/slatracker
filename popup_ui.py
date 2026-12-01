@@ -40,6 +40,35 @@ def bucket_popup_html(tickets):
     return f'<div class="bucket-popup-inner">{items}</div>'
 
 
+def waiting_popup_html(tickets):
+    """Like bucket_popup_html, with a second line per ticket: created date, SLA time left and due date.
+    Each ticket dict also needs "remaining" (text such as "2h 15m left")."""
+    if not tickets:
+        return '<div class="bucket-popup-inner"><div class="bucket-popup-empty">No tickets</div></div>'
+    items = "".join(
+        f'<div class="waiting-item">'
+        f'<a class="bucket-popup-item" href="{html.escape(jira_ticket_url(t["key"]), quote=True)}" '
+        f'target="_blank" rel="noopener noreferrer" '
+        f'data-key="{html.escape(t["key"], quote=True)}" '
+        f'data-severity="{html.escape(t.get("severity") or "", quote=True)}" '
+        f'data-assignee="{html.escape(t["assignee"], quote=True)}" '
+        f'data-status="{html.escape(t.get("status") or "", quote=True)}" '
+        f'data-created="{html.escape(t.get("created") or "", quote=True)}" '
+        f'data-escalation="{html.escape(t.get("escalation") or "", quote=True)}" '
+        f'data-due="{html.escape(t.get("due") or "", quote=True)}" '
+        f'data-summary="{html.escape(t.get("summary") or "", quote=True)}">'
+        f'<span class="bucket-popup-key">{html.escape(t["key"])}</span>'
+        f'{severity_tag_html(t.get("severity"))}'
+        f'{status_tag_html(t.get("status"), t.get("escalation"))}'
+        f'<span class="bucket-popup-assignee" title="{html.escape(t["assignee"])}">{html.escape(t["assignee"])}</span></a>'
+        f'<div class="waiting-detail">Created {html.escape(t.get("created") or "—")} · '
+        f'{html.escape(t.get("remaining") or "no SLA")} · Due {html.escape(t.get("due") or "—")}</div>'
+        f'</div>'
+        for t in tickets
+    )
+    return f'<div class="bucket-popup-inner">{items}</div>'
+
+
 def status_tag_html(status, escalation=None):
     """Current Jira status (Escalated, In Progress, ...) as a pill, with the
     same dot color as the Tickets by Status cards. An Escalated ticket also shows
@@ -361,4 +390,7 @@ POPUP_CSS = f"""
             min-width: 0; max-width: 220px;
         }}
         .bucket-popup-empty {{ padding: 8px; font-size: 0.8rem; color: {TEXT_MUTED}; text-align: center; }}
+        .waiting-item {{ padding-bottom: 4px; border-bottom: 1px solid rgba(255,255,255,0.06); }}
+        .waiting-item:last-child {{ border-bottom: none; }}
+        .waiting-detail {{ padding: 0 10px 4px 10px; font-size: 0.72rem; color: {TEXT_MUTED}; white-space: nowrap; }}
 """

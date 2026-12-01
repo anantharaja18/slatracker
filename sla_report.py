@@ -94,8 +94,10 @@ def fetch_open_breached_today(day=None):
                         (issue["fields"].get("status") or {}).get("name"), path,
                         breach_logic.linked_keys(issue["fields"]), breach_logic.ticket_text(issue["fields"])):
                     continue  # Network / A2P / Salesforce L3 / Aria with ARI- link: not counted
-                if hours * 60 < 0 and due.date() == target:
-                    f = issue["fields"]
+                f = issue["fields"]
+                created = breach_logic._parse_datetime(f.get("created"))
+                created_day = created.astimezone(breach_logic.JIRA_TZ).date() if created else None
+                if hours * 60 < 0 and due.date() == target and created_day == target:  # created the same day only
                     rows.append({"Team": team, "Key": issue["key"], "Severity": result["severity"] or "N/A",
                                  "Summary": f.get("summary") or "", "Status": (f.get("status") or {}).get("name", ""),
                                  "Assignee": (f.get("assignee") or {}).get("displayName", "Unassigned"),

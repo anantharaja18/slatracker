@@ -32,7 +32,7 @@ import ui_common
 import ui_table
 import sla_comments
 import sla_comments_ui
-from popup_ui import (POPUP_CSS, POPUP_SCRIPT, RESOLVED_BREACHED_GROUP, TTR_BREACHED_GROUP, DOWNLOAD_ICON_SVG, bucket_popup_html, jira_ticket_url, popup_row, section_title_with_download, severity_tag_html, status_dot_color, status_tag_html)
+from popup_ui import (POPUP_CSS, POPUP_SCRIPT, RESOLVED_BREACHED_GROUP, TTR_BREACHED_GROUP, DOWNLOAD_ICON_SVG, bucket_popup_html, jira_ticket_url, popup_row, section_title_with_download, severity_tag_html, status_dot_color, status_tag_html, waiting_popup_html)
 # Jira status dot colors ("Tickets by Status" cards, popups) and severity tag
 # colors are shared with the styled tables.
 from ui_table import DEFAULT_STATUS_DOT_COLOR, SEVERITY_TAG_COLORS, STATUS_DOT_COLOR
@@ -138,8 +138,10 @@ def compute_time_buckets(df):
     for _, row in df.iterrows():
         b = bucket_for(row["Hours Remaining"], row["Due Datetime"])
         ticket = popup_ticket(row)
-        if b == BUCKET_BREACHED_TODAY and is_excluded_from_open_breached(ticket):
-            continue  # Escalated on Network / A2P: not counted as open breached
+        if is_excluded_from_open_breached(ticket):
+            continue  # SLA-excluded (escalation path, ARI- link or wearable / watch): left out of every bucket
+        if b == BUCKET_BREACHED_TODAY and not created_today(row.get("Created")):
+            continue  # SLA ran out today but created on an earlier day: not counted as open breached
         buckets[b]["count"] += 1
         buckets[b]["tickets"].append(ticket)
     return buckets
@@ -617,6 +619,39 @@ def tickets_list(df):
     return [popup_ticket(row) for _, row in df.iterrows()]
 
 
+WAITING_STATUS = "Waiting for customer"
+
+
+@st.cache_data(ttl=AUTO_REFRESH_SECONDS, show_spinner=False)  # a spinner per load pushes the page down -> visible shaking
+def load_waiting_for_customer(category, cat_config):
+    """Today's inflow in the team's scope that is in status Waiting for customer, with SLA-excluded
+    tickets left out (same rules as the rest of the dashboard)."""
+    df = load_category_data(category, {**cat_config, "jql": f'({cat_config["inflow_jql"]}) AND status = "{WAITING_STATUS}"'})
+    if df.empty:
+        return df
+    return df[~df["SLA Excluded"].astype(bool)].reset_index(drop=True)
+
+
+def remaining_text(hours):
+    """SLA time left as text: "2h 15m left", or "overdue by 1h 05m" once the SLA has run out."""
+    if hours is None or pd.isna(hours):
+        return "no SLA"
+    minutes = round(float(hours) * 60)
+    h, m = divmod(abs(minutes), 60)
+    span = f"{h}h {m:02d}m" if h else f"{m}m"
+    return f"{span} left" if minutes >= 0 else f"overdue by {span}"
+
+
+def waiting_tickets_list(df):
+    """Popup rows for the Waiting for customer count: the usual ticket fields plus the SLA time left."""
+    tickets = []
+    for _, row in df.iterrows():
+        ticket = popup_ticket(row)
+        ticket["remaining"] = remaining_text(row.get("Hours Remaining"))
+        tickets.append(ticket)
+    return tickets
+
+
 def open_split(df):
     """Splits open tickets into those created today (today's inflow) and those
     created on an earlier day (backlog)."""
@@ -797,6 +832,8 @@ resolved_data = {}
 resolved_errors = {}
 inflow_data = {}
 inflow_errors = {}
+waiting_data = {}  # today's inflow in status Waiting for customer
+waiting_errors = {}
 backlog_data = {}  # only for teams with a separate backlog_jql (see config.py)
 backlog_errors = {}
 for category, cat_config in config.CATEGORIES.items():
@@ -812,6 +849,10 @@ for category, cat_config in config.CATEGORIES.items():
         inflow_data[category] = load_ticket_list(cat_config["inflow_jql"])
     except Exception as exc:
         inflow_errors[category] = exc
+    try:
+        waiting_data[category] = load_waiting_for_customer(category, cat_config)
+    except Exception as exc:
+        waiting_errors[category] = exc
     if "backlog_jql" in cat_config:
         try:
             # Full ticket rows (severity, due, breach status), so the backlog
@@ -831,6 +872,8 @@ for category, exc in inflow_errors.items():
     st.error(f"Failed to load today's inflow for {category}: {exc}")
 for category, exc in backlog_errors.items():
     st.error(f"Failed to load backlog for {category}: {exc}")
+for category, exc in waiting_errors.items():
+    st.error(f"Failed to load Waiting for customer for {category}: {exc}")
 
 ok_categories = {c: df for c, df in category_data.items() if c not in category_errors}
 
@@ -963,11 +1006,7 @@ with header_col3:
         '<a class="trend-link" href="Ticket_Trend_Analysis" target="_blank" rel="noopener">'
         '📈&nbsp; Ticket Trend Analysis &#8599;</a>'
         '<a class="trend-link" href="Historical_Tickets" target="_blank" rel="noopener">'
-        '✅&nbsp; Historical Tickets &#8599;</a></div>'
-        # Same block as the links, so the note always sits below them.
-        f'<div class="app-refreshed">Last refreshed: {breach_logic.jira_now():%Y-%m-%d %H:%M:%S %Z}'
-        f' &middot; auto-refreshes every {AUTO_REFRESH_SECONDS // 60} min'
-        f'<br>All times in {html.escape(breach_logic.jira_time_label())}</div>',
+        '✅&nbsp; Historical Tickets &#8599;</a></div>',
         unsafe_allow_html=True,
     )
 
@@ -1038,6 +1077,8 @@ with resolved_section:
         # The card is about today's inflow: tickets created today and resolved
         # today. Past-inflow resolutions are shown once, at the bottom.
         from_inflow, from_backlog = resolved_split(resolved_data[category])
+        waiting_df = waiting_data.get(category)
+        waiting_count_display = "—" if category in waiting_errors else (0 if waiting_df is None else len(waiting_df))
         today_df = todays_inflow_resolved(resolved_data[category])
         counts = compute_resolved_counts(today_df)
         breached_open = open_buckets.get(category, {}).get(BUCKET_BREACHED_TODAY, {"count": 0, "tickets": []})
@@ -1074,6 +1115,12 @@ with resolved_section:
                 bucket_popup_html(breached_open["tickets"]),
                 f"{category} — SLA not Met, still open today",
                 export_group=RESOLVED_BREACHED_GROUP,
+            )
+            + popup_row(
+                f'<span class="label"><span class="dot" style="background:{COLOR_WARNING};"></span>Waiting for customer</span>'
+                f'<span class="value">{waiting_count_display}</span>',
+                waiting_popup_html(waiting_tickets_list(waiting_df)) if waiting_df is not None else waiting_popup_html([]),
+                f"{category} — Waiting for customer (today's inflow)",
             )
             + '<div class="bucket-subcaption">Also resolved today</div>'
             + popup_row(

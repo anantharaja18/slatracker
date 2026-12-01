@@ -111,7 +111,8 @@ OPEN_FIELDS = ["summary", "status", "created", config.SEVERITY_FIELD, breach_log
 def load_open_breached():
     """Open tickets of each team that are breached right now, from Jira. One row per
     ticket and team: key, category, created (YYYY-MM-DD, Jira time), severity, breached.
-    A breach is left out for Escalated tickets on the Network / A2P path."""
+    A ticket counts as breached only if it was created on the day its SLA ran out, and it is
+    left out when it is SLA-excluded (escalation path, ARI- link or wearable / watch)."""
     rows = []
     for team, cfg in config.CATEGORIES.items():
         jqls = [cfg["jql"]] + ([cfg["backlog_jql"]] if cfg.get("backlog_jql") else [])
@@ -125,9 +126,12 @@ def load_open_breached():
                 result = breach_logic.evaluate(issue, cfg)
                 path = f.get(breach_logic.ESCALATION_PATH_FIELD)
                 path = path.get("value") if isinstance(path, dict) else path
-                breached = (result["status"] == breach_logic.STATUS_BREACHED and not breach_logic.is_excluded_open_breached(
-                    (f.get("status") or {}).get("name"), path, breach_logic.linked_keys(f),
-                    breach_logic.ticket_text(f)))
+                due = result["due_date"]
+                created_and_due_same_day = bool(due) and (f.get("created") or "")[:10] == f"{due.date():%Y-%m-%d}"
+                breached = (result["status"] == breach_logic.STATUS_BREACHED and created_and_due_same_day
+                            and not breach_logic.is_excluded_open_breached(
+                                (f.get("status") or {}).get("name"), path, breach_logic.linked_keys(f),
+                                breach_logic.ticket_text(f)))
                 rows.append({"key": issue["key"], "category": team, "created": (f.get("created") or "")[:10],
                              "severity": result["severity"] or "N/A", "breached": breached,
                              "status": (f.get("status") or {}).get("name", ""),
